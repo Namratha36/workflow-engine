@@ -2,70 +2,51 @@
 
 Multi-tenant workflow engine built with FastAPI, SQLAlchemy 2.0 (async), Alembic, and PostgreSQL 16 with Row-Level Security (RLS).
 
-## Phase 0: Project Scaffold & RLS Foundation
+## Current Status (Phase 1: Multi-Tenant Core)
 
-### Structure
+### What Works
+- **PostgreSQL 16 RLS & Roles**:
+  - `wf_owner` owns tables, runs Alembic migrations (`MIGRATION_DATABASE_URL`), and owns `SECURITY DEFINER` functions (`auth_lookup_user`, `platform_create_tenant`, `platform_set_tenant_status`, `platform_delete_tenant`, `list_tenants`).
+  - `wf_app` (`NOSUPERUSER`, `NOBYPASSRLS`, non-owner) is used by the FastAPI runtime and tests (`DATABASE_URL`).
+  - `tenants` has RLS (`id = app.tenant_id`). `users` and `audit_logs` have `ENABLE` + `FORCE ROW LEVEL SECURITY` (`tenant_id = app.tenant_id`).
+  - `audit_logs` is append-only for `wf_app` (`SELECT`, `INSERT` only; `UPDATE`/`DELETE` rejected).
+- **Auth & Tenant Middleware (`backend/app/api/deps.py`)**:
+  - `POST /auth/login` (`{tenant_slug, email, password}`) issues bcrypt-verified HS256 JWTs (`user_id`, `tenant_id`, `role`, `exp`).
+  - `get_authed_session` validates JWT, sets `SET LOCAL app.tenant_id`, verifies tenant is `active` (suspended -> `403`) and user is `is_active`, and yields the transaction-scoped session.
+  - `require_admin` enforces `role == "admin"`.
+- **Platform Admin API (`/platform/tenants`, `X-Platform-Key`)**:
+  - `POST /platform/tenants` (creates tenant + first admin + audit row)
+  - `GET /platform/tenants`
+  - `POST /platform/tenants/{id}/suspend` and `/activate`
+  - `DELETE /platform/tenants/{id}` (hard delete cascading all tenant data)
+- **Tenant Admin APIs**:
+  - `GET /tenant/settings`, `PATCH /tenant/settings`, `POST /tenant/settings/rotate-secret`
+  - `POST /users`, `GET /users`, `GET /users/{id}`, `PATCH /users/{id}`, `POST /users/{id}/deactivate` (never returns `password_hash`)
+  - `GET /audit-logs` (filters: `user_id`, `action`, `from`, `to`; paginated with `limit` and `offset`)
+  - `log_audit(...)` writes an `audit_logs` row in the same transaction for every write action.
+- **Tests (`pytest -v`)**:
+  - Session fixture runs `alembic upgrade head` automatically.
+  - 9 tests covering `/health`, cross-tenant isolation, no-tenant 0-row fail-safe, wrong `tenant_id` insert rejection, append-only `audit_logs`, slug-scoped login, suspended tenant 403, cascade delete, user CRUD, tenant settings, and audit log filtering.
 
-```text
-workflow-engine/
-├── .env.example
-├── docker-compose.yml
-├── docker/postgres/init/01_roles.sql
-├── backend/
-│   ├── alembic.ini
-│   ├── alembic/
-│   ├── app/
-│   │   ├── api/health.py
-│   │   ├── core/config.py
-│   │   ├── db/{base.py,session.py}
-│   │   └── main.py
-│   ├── tests/
-│   ├── pyproject.toml
-│   ├── requirements.txt
-│   └── seed.py
-├── frontend/src/
-└── docs/
-```
+### Not Yet Implemented (Later Phases)
+- Workflow, node, edge, run, node_execution, and task models/APIs.
+- LangGraph execution engine, template variable resolution (`{{trigger.payload.x}}`, `{{nodes.<node_id>.output.x}}`), and Task Node pause/resume.
+- React + Vite + TypeScript + React Flow frontend.
 
-### Quickstart
+## Quickstart
 
-1. Copy environment variables:
-   ```bash
-   cp .env.example .env
+1. Configure `backend/.env` from `backend/.env.example`:
+   ```powershell
+   Copy-Item backend\.env.example backend\.env
    ```
-2. Start PostgreSQL 16 (initializes `wf_owner` and `wf_app` roles):
-   ```bash
-   docker compose up -d
-   ```
-3. Install backend dependencies and run migrations:
-   ```bash
+2. Install backend dependencies, run migrations, and run tests:
+   ```powershell
    cd backend
-   python -m venv .venv
-   # Windows: .venv\Scripts\Activate.ps1
-   # Linux/macOS: source .venv/bin/activate
-   pip install -r requirements.txt
-   alembic upgrade head
+   .\.venv\Scripts\pip.exe install -r requirements.txt
+   .\.venv\Scripts\alembic.exe upgrade head
+   .\.venv\Scripts\pytest.exe -v
    ```
-4. Run tests:
-   ```bash
-   pytest -v
+3. Start the API server:
+   ```powershell
+   .\.venv\Scripts\uvicorn.exe app.main:app --reload
    ```
-5. Run API server:
-   ```bash
-   uvicorn app.main:app --reload
-   ```
-
-### Phase 0 Status
-
-- **Works**:
-  - [docker-compose.yml](docker-compose.yml) for `postgres:16` with [01_roles.sql](docker/postgres/init/01_roles.sql) creating `wf_owner` and `wf_app`.
-  - FastAPI app (`backend/app/main.py`) with `/health` endpoint (`backend/app/api/health.py`) and `pydantic-settings` config (`backend/app/core/config.py`).
-  - Async SQLAlchemy 2.0 engine + `get_tenant_session` / `tenant_session` (`backend/app/db/session.py`) setting `set_config('app.tenant_id', :tid, true)`.
-  - Alembic async migrations (`0001_create_rls_probe` and `0002_drop_rls_probe`, verified with `alembic history`).
-  - `pytest` suite (`backend/tests/test_health.py`, `backend/tests/test_rls.py`) collecting all 5 tests cleanly.
-- **Verified**:
-  - `alembic upgrade 0001_create_rls_probe` applied cleanly as `wf_owner`.
-  - `pytest -v` passed all 5 tests (`test_health_endpoint` + 4 RLS isolation tests as `wf_app`).
-  - `alembic upgrade head` applied `0002_drop_rls_probe` cleanly.
-- **Not yet implemented** (later phases):
-  - Core workflow, run, node, task, and `audit_log` models/endpoints, LangGraph engine, and React + React Flow frontend (later phases).

@@ -18,11 +18,16 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     database_url: str = (
-        "postgresql+asyncpg://wf_app:wf_app_dev_password@localhost:5432/workflow_engine"
+        "postgresql+asyncpg://wf_app:wf_app_pw@localhost:5432/workflow_engine"
     )
     migration_database_url: str = (
-        "postgresql+asyncpg://wf_owner:wf_owner_dev_password@localhost:5432/workflow_engine"
+        "postgresql+asyncpg://wf_owner:wf_owner_pw@localhost:5432/workflow_engine"
     )
+
+    jwt_secret: str = "dev-jwt-secret-change-in-prod-32bytes"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 60
+    platform_api_key: str = "dev-platform-api-key"
 
 
 settings = Settings()
