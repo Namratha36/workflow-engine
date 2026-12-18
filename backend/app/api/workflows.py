@@ -6,8 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, get_authed_session, get_current_user
+from app.core.config import settings
 from app.models.workflow import Workflow, WorkflowVersion
 from app.schemas.graph import default_empty_graph
+from app.schemas.run import WebhookInfoOut
 from app.schemas.workflow import (
     WorkflowCreate,
     WorkflowOut,
@@ -210,4 +212,31 @@ async def delete_workflow(
         resource_type="workflow",
         resource_id=workflow_id,
         details={"name": wf.name},
+    )
+
+
+@router.get("/{workflow_id}/webhook-info", response_model=WebhookInfoOut)
+async def get_webhook_info(
+    workflow_id: UUID,
+    session: AsyncSession = Depends(get_authed_session),
+) -> WebhookInfoOut:
+    """Return full webhook URL and sample sync/async curl commands."""
+    wf = await _get_workflow_or_404(session, workflow_id)
+    base = settings.base_url.rstrip("/")
+    url = f"{base}/hooks/{wf.webhook_token}"
+    sync_curl = (
+        f"curl -X POST '{url}?mode=sync' "
+        f"-H 'Content-Type: application/json' "
+        f"-d '{{\"example\": true}}'"
+    )
+    async_curl = (
+        f"curl -X POST '{url}?mode=async' "
+        f"-H 'Content-Type: application/json' "
+        f"-H 'Idempotency-Key: req-123' "
+        f"-d '{{\"example\": true}}'"
+    )
+    return WebhookInfoOut(
+        webhook_url=url,
+        sync_curl=sync_curl,
+        async_curl=async_curl,
     )

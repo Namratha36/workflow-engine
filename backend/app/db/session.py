@@ -12,6 +12,8 @@ from app.core.config import settings
 app_engine = create_async_engine(
     settings.database_url,
     pool_pre_ping=True,
+    pool_size=20,
+    max_overflow=30,
     future=True,
 )
 

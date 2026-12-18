@@ -31,6 +31,8 @@ class Settings(BaseSettings):
 
     allow_private_webhooks: bool = False
     max_steps: int = 100
+    sync_timeout_sec: int = 25
+    base_url: str = "http://localhost:8000"
 
 
 settings = Settings()

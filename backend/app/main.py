@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from app.api.audit_logs import router as audit_logs_router
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
+from app.api.hooks import router as hooks_router
 from app.api.notifications import router as notifications_router
 from app.api.platform import router as platform_router
 from app.api.runs import router as runs_router
@@ -27,6 +28,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
 app.include_router(health_router)
+app.include_router(hooks_router)
 app.include_router(auth_router)
 app.include_router(platform_router)
 app.include_router(tenant_router)

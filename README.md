@@ -2,28 +2,43 @@
 
 Multi-tenant workflow engine built with FastAPI, SQLAlchemy 2.0 (async), Alembic, and PostgreSQL 16 with Row-Level Security (RLS).
 
-## Current Status (Phase 4: Task Types, Task Node, Pause/Resume)
+## Current Status (Phase 5: Public API Trigger, Status Polling, Run History)
 
 ### What Works
 - **PostgreSQL 16 RLS & Roles**:
-  - `wf_owner` owns tables, runs Alembic migrations (`MIGRATION_DATABASE_URL`), and owns `SECURITY DEFINER` functions (`auth_lookup_user`, `platform_create_tenant`, `platform_set_tenant_status`, `platform_delete_tenant`, `list_tenants`, `list_incomplete_runs`).
+  - `wf_owner` owns tables, runs Alembic migrations (`MIGRATION_DATABASE_URL`), and owns `SECURITY DEFINER` functions (`auth_lookup_user`, `platform_create_tenant`, `platform_set_tenant_status`, `platform_delete_tenant`, `list_tenants`, `list_incomplete_runs`, `trigger_lookup`).
   - `wf_app` (`NOSUPERUSER`, `NOBYPASSRLS`, non-owner) is used by the FastAPI runtime and tests (`DATABASE_URL`).
-  - `tenants`, `users`, `audit_logs`, `task_types`, `workflows`, `workflow_versions`, `workflow_runs`, `node_runs`, `tasks`, and `notifications` all enforce RLS (`tenant_id = app.tenant_id`).
-  - `tasks` and `notifications` grant `SELECT`, `INSERT`, `UPDATE` to `wf_app` (no `DELETE`; cascade via `platform_delete_tenant`).
-- **Task Types & Form Validation (`app/schemas/task_type.py`, `app/services/task_form.py`)**:
-  - 7 field types (`text`, `number`, `date`, `single_select`, `multi_select`, `file_upload`, `user_picker`), unique snake_case names, required options, default validation, and `409` delete protection if referenced by a workflow version or pending task.
-- **Task Node & Pause/Resume (`app/engine/nodes/task.py`, `app/engine/resume.py`)**:
-  - Resolves fixed or template assignees (UUID or email, active same-tenant), builds `form_defaults`, creates `Task` + `Notification` + email stub log, marks `node_run` & `workflow_run` as `paused`, and exits the executor loop cleanly.
-  - `resume_run(...)` commits `node_run`, `run.context`, and next `current_node_id` in one transaction before scheduling `execute_run` (so crash recovery finishes runs if interrupted).
-- **Task & Notification APIs**:
-  - `/task-types` (`POST`, `GET`, `GET /{id}`, `PATCH`, `DELETE`), `/tasks/mine`, `/tasks`, `/tasks/{id}`, `/tasks/{id}/complete` (`SELECT ... FOR UPDATE`, 409 on double submit, 422 per-field errors), `/tasks/{id}/reject`, `/tasks/{id}/reassign`, `/notifications`, `/notifications/{id}/read`, `/notifications/read-all`.
-  - User deactivation (`POST /users/{id}/deactivate`) marks pending tasks `reassign_needed` and notifies admins.
-- **Tests (`pytest -v`)**:
-  - 23 tests covering Phases 1–4.
+  - `tenants` has `require_signature` (configurable via `PATCH /tenant/settings`).
+- **Public Webhook Trigger & Polling (`app/api/hooks.py`)**:
+  - `POST /hooks/{webhook_token}?mode=sync|async`: resolves token via `trigger_lookup`, checks tenant status (`403`), per-tenant sliding-window rate limit (`429` + `Retry-After`), 1 MB body cap (`413`), optional/required `X-Signature: sha256=<hex>` (`401`), JSON object validation (`422`), published status (`409`), `Idempotency-Key` deduplication (`200` with `deduplicated: true`), `run.triggered` audit log (`user_id=None`), async (`202`) or sync (`200` on finish, `202` on pause/timeout without cancelling background execution).
+  - `GET /hooks/runs/{run_id}?token=<webhook_token>`: public status polling scoped to the token's workflow.
+  - Note: `InMemorySlidingWindowRateLimiter` (`app/core/rate_limit.py`) is single-process only; swap via the `RateLimiter` protocol for Redis/Postgres in multi-worker deployments.
+- **Run History & Webhook Info (`app/api/runs.py`, `app/api/workflows.py`)**:
+  - `GET /runs` (filters: `status`, `workflow_id`, `from`, `to`; cursor pagination, max `limit=100`, `duration_ms`).
+  - `GET /runs/{run_id}` (full run state + ordered `node_runs`, 404 across tenants).
+  - `GET /workflows/{id}/webhook-info` (full `BASE_URL` webhook URL + sync/async curl examples).
+- **Contract Documentation**: [docs/api-contract.md](docs/api-contract.md).
+
+### Sample Webhook Trigger `curl` Commands
+```bash
+# Async trigger with idempotency key
+curl -X POST 'http://localhost:8000/hooks/<webhook_token>?mode=async' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: req-123' \
+  -d '{"email": "alice@example.com"}'
+
+# Poll public run status
+curl 'http://localhost:8000/hooks/runs/<run_id>?token=<webhook_token>'
+
+# Sync trigger with HMAC-SHA256 signature
+curl -X POST 'http://localhost:8000/hooks/<webhook_token>?mode=sync' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Signature: sha256=<hex_digest>' \
+  -d '{"email": "alice@example.com"}'
+```
 
 ### Not Yet Implemented (Later Phases)
-- Public webhook trigger endpoint, run history/detail APIs, and AI workflow builder (LangGraph).
-- React + Vite + TypeScript + React Flow frontend.
+- AI workflow builder (LangGraph) and React + Vite + TypeScript + React Flow frontend.
 
 ## Quickstart
 

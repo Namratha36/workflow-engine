@@ -45,3 +45,25 @@ class WorkflowRunOut(BaseModel):
     finished_at: datetime | None
     created_at: datetime
     node_runs: list[NodeRunOut] = Field(default_factory=list)
+
+
+class RunHistoryItem(BaseModel):
+    id: UUID
+    workflow_id: UUID
+    status: str
+    mode: str
+    started_at: datetime | None
+    finished_at: datetime | None
+    duration_ms: int | None
+    created_at: datetime
+
+
+class RunHistoryPage(BaseModel):
+    items: list[RunHistoryItem]
+    next_cursor: datetime | None = None
+
+
+class WebhookInfoOut(BaseModel):
+    webhook_url: str
+    sync_curl: str
+    async_curl: str

@@ -32,6 +32,7 @@ async def get_tenant_settings(
         status=tenant.status,
         timezone=tenant.timezone,
         rate_limit_per_min=tenant.rate_limit_per_min,
+        require_signature=tenant.require_signature,
         webhook_signing_secret=tenant.webhook_signing_secret,
         created_at=tenant.created_at,
     )
@@ -43,7 +44,7 @@ async def update_tenant_settings(
     user: CurrentUser = Depends(require_admin),
     session: AsyncSession = Depends(get_authed_session),
 ) -> TenantSettingsOut:
-    """Update timezone or rate_limit_per_min for the current tenant."""
+    """Update timezone, rate_limit_per_min, or require_signature for the current tenant."""
     tenant = (
         await session.execute(select(Tenant).where(Tenant.id == user.tenant_id))
     ).scalar_one()
@@ -55,6 +56,9 @@ async def update_tenant_settings(
     if body.rate_limit_per_min is not None:
         tenant.rate_limit_per_min = body.rate_limit_per_min
         changes["rate_limit_per_min"] = body.rate_limit_per_min
+    if body.require_signature is not None:
+        tenant.require_signature = body.require_signature
+        changes["require_signature"] = body.require_signature
 
     await log_audit(
         session=session,
@@ -73,6 +77,7 @@ async def update_tenant_settings(
         status=tenant.status,
         timezone=tenant.timezone,
         rate_limit_per_min=tenant.rate_limit_per_min,
+        require_signature=tenant.require_signature,
         webhook_signing_secret=tenant.webhook_signing_secret,
         created_at=tenant.created_at,
     )
