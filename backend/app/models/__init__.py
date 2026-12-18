@@ -1,7 +1,17 @@
 from app.models.audit_log import AuditLog
+from app.models.run import NodeRun, WorkflowRun
 from app.models.task_type import TaskType
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.models.workflow import Workflow, WorkflowVersion
 
-__all__ = ["AuditLog", "TaskType", "Tenant", "User", "Workflow", "WorkflowVersion"]
+__all__ = [
+    "AuditLog",
+    "NodeRun",
+    "TaskType",
+    "Tenant",
+    "User",
+    "Workflow",
+    "WorkflowRun",
+    "WorkflowVersion",
+]

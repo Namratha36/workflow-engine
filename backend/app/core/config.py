@@ -29,5 +29,8 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 60
     platform_api_key: str = "dev-platform-api-key"
 
+    allow_private_webhooks: bool = False
+    max_steps: int = 100
+
 
 settings = Settings()

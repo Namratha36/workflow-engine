@@ -2,28 +2,29 @@
 
 Multi-tenant workflow engine built with FastAPI, SQLAlchemy 2.0 (async), Alembic, and PostgreSQL 16 with Row-Level Security (RLS).
 
-## Current Status (Phase 2: Workflows, Graph Schema, Versioning, Validation)
+## Current Status (Phase 3: Execution Engine — Condition + Webhook Nodes)
 
 ### What Works
 - **PostgreSQL 16 RLS & Roles**:
-  - `wf_owner` owns tables, runs Alembic migrations (`MIGRATION_DATABASE_URL`), and owns `SECURITY DEFINER` functions (`auth_lookup_user`, `platform_create_tenant`, `platform_set_tenant_status`, `platform_delete_tenant`, `list_tenants`).
+  - `wf_owner` owns tables, runs Alembic migrations (`MIGRATION_DATABASE_URL`), and owns `SECURITY DEFINER` functions (`auth_lookup_user`, `platform_create_tenant`, `platform_set_tenant_status`, `platform_delete_tenant`, `list_tenants`, `list_incomplete_runs`).
   - `wf_app` (`NOSUPERUSER`, `NOBYPASSRLS`, non-owner) is used by the FastAPI runtime and tests (`DATABASE_URL`).
-  - `tenants` has RLS (`id = app.tenant_id`). `users`, `audit_logs`, `task_types`, `workflows`, and `workflow_versions` have `ENABLE` + `FORCE ROW LEVEL SECURITY` (`tenant_id = app.tenant_id`).
-  - `audit_logs` is append-only for `wf_app` (`SELECT`, `INSERT` only).
-- **Multi-Tenant Core (Phase 1)**:
-  - `POST /auth/login`, `/platform/tenants/*`, `/tenant/settings/*`, `/users/*`, `/audit-logs`, and `log_audit(...)` in every write transaction.
-- **Task Types & Workflows (Phase 2)**:
-  - Admin CRUD for `/task-types` (`POST`, `GET`, `PATCH`, `DELETE`).
-  - Pydantic v2 discriminated-union graph schema (`app/schemas/graph.py`) for `trigger`, `condition`, `webhook`, and `task` nodes.
-  - `validate_graph(graph, tenant_lookup, strict)` (`app/engine/validator.py`) enforcing trigger rules, duplicate IDs, edge refs, cycles, handle rules, template `{{...}}` balance, and tenant-scoped `task_type_id` / `user_id` checks.
-  - Workflow CRUD, draft save (`PUT /workflows/{id}/draft` with lenient validation + strict warnings), `POST /workflows/{id}/validate`, `POST /workflows/{id}/publish` (strict, supersedes previous published), `GET /workflows/{id}/versions`, `POST /workflows/{id}/rollback/{version_id}`, `POST /workflows/{id}/duplicate`, and `POST /workflows/{id}/archive`.
-  - Partial unique index `uq_workflow_one_draft` enforces at most one `draft` version per workflow.
+  - `tenants` has RLS (`id = app.tenant_id`). `users`, `audit_logs`, `task_types`, `workflows`, `workflow_versions`, `workflow_runs`, and `node_runs` have `ENABLE` + `FORCE ROW LEVEL SECURITY` (`tenant_id = app.tenant_id`).
+  - `audit_logs` is append-only (`SELECT`, `INSERT` only); `workflow_runs` and `node_runs` allow `SELECT`, `INSERT`, `UPDATE` for `wf_app` (no `DELETE`; cascade via `platform_delete_tenant`).
+- **Multi-Tenant Core & Workflows (Phases 1–2)**:
+  - Auth, platform admin, tenant settings, users, audit logs, task types CRUD, graph schema, `validate_graph`, workflow CRUD/versioning/publish/rollback/duplicate.
+- **Custom Execution Engine (Phase 3)**:
+  - `template.py`: `resolve_template(value, context)` with `{{trigger.payload.*}}` / `{{nodes.*.output.*}}`, dotted list indexing, typed passthrough, and strict `TemplateError` on missing paths.
+  - `conditions.py`: pure `evaluate(config, context)` for all 9 operators (`==`, `!=`, `>`, `>=`, `<`, `<=`, `contains`, `starts_with`, `is_empty`) with `AND`/`OR` and safe numeric coercion.
+  - `state_machine.py`: enforced `WorkflowRun` transitions (`InvalidTransition` on illegal moves).
+  - Node handlers: `trigger`, `condition`, `webhook` (`httpx.AsyncClient`, retries with backoff, `on_failure=halt|branch`, DNS-resolving SSRF guard, injectable transport), and `task` stub (`NotImplementedError("Task node arrives in Phase 4")`).
+  - `executor.py` + `service.py` + `recovery.py`: per-node DB commits, `MAX_STEPS` guard, `ON CONFLICT` idempotency, background task tracking, and FastAPI lifespan crash recovery via `list_incomplete_runs()`.
+  - Temporary `POST /workflows/{id}/test-run` endpoint (audited).
 - **Tests (`pytest -v`)**:
-  - 14 tests covering RLS isolation, auth, tenants, users, audit logs, validator rules (strict & lenient), workflow versioning, publish/rollback, duplicate, and cross-tenant 404s.
+  - 20 tests covering Phases 1–3 (RLS, auth, validator, workflows, templates, conditions, state machine, webhook MockTransport + SSRF, branching, `MAX_STEPS`, idempotency, crash recovery).
 
 ### Not Yet Implemented (Later Phases)
-- Workflow runs, `node_executions`, `tasks` runtime tables, LangGraph execution engine, template resolution, and Task Node pause/resume.
-- React + Vite + TypeScript + React Flow frontend.
+- Task Node execution, pause/resume API, and `tasks` table (Phase 4).
+- Public webhook trigger endpoint, run history/detail APIs, and AI workflow builder (LangGraph) + React/React Flow frontend.
 
 ## Quickstart
 
