@@ -109,6 +109,9 @@ async def execute_run(
             run.current_node_id = node.id
 
         # Step 2: Execute node handler outside DB transaction.
+        runtime_opts["tenant_id"] = tenant_id
+        runtime_opts["run_id"] = run_id
+        runtime_opts["node_run_id"] = node_run_id
         handler = NODE_HANDLERS.get(node.type)
         if handler is None:
             result = NodeResult(

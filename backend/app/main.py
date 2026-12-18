@@ -6,9 +6,11 @@ from fastapi import FastAPI
 from app.api.audit_logs import router as audit_logs_router
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
+from app.api.notifications import router as notifications_router
 from app.api.platform import router as platform_router
 from app.api.runs import router as runs_router
 from app.api.task_types import router as task_types_router
+from app.api.tasks import router as tasks_router
 from app.api.tenant import router as tenant_router
 from app.api.users import router as users_router
 from app.api.workflow_versions import router as workflow_versions_router
@@ -31,6 +33,8 @@ app.include_router(tenant_router)
 app.include_router(users_router)
 app.include_router(audit_logs_router)
 app.include_router(task_types_router)
+app.include_router(tasks_router)
+app.include_router(notifications_router)
 app.include_router(workflows_router)
 app.include_router(workflow_versions_router)
 app.include_router(runs_router)

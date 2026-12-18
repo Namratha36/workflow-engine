@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, get_authed_session, require_admin
 from app.core.security import hash_password
+from app.models.task import Notification, Task
 from app.models.user import User
 from app.schemas.user import UserCreate, UserOut, UserUpdate
 from app.services.audit import log_audit
@@ -126,6 +127,31 @@ async def deactivate_user(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
     target.is_active = False
+
+    pending_tasks = (
+        await session.execute(
+            select(Task).where(Task.assignee_id == target.id, Task.status == "pending")
+        )
+    ).scalars().all()
+    if pending_tasks:
+        admins = (
+            await session.execute(
+                select(User).where(User.role == "admin", User.is_active.is_(True))
+            )
+        ).scalars().all()
+        for t in pending_tasks:
+            t.status = "reassign_needed"
+            for admin in admins:
+                session.add(
+                    Notification(
+                        tenant_id=user.tenant_id,
+                        user_id=admin.id,
+                        task_id=t.id,
+                        message=f"Task '{t.title}' needs reassignment (assignee deactivated)",
+                        link=f"/tasks/{t.id}",
+                    )
+                )
+
     await log_audit(
         session=session,
         user=user,
