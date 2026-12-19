@@ -38,7 +38,12 @@ curl -X POST 'http://localhost:8000/hooks/<webhook_token>?mode=sync' \
 ```
 
 ### Not Yet Implemented (Later Phases)
-- AI workflow builder (LangGraph) and React + Vite + TypeScript + React Flow frontend.
+- AI workflow builder (LangGraph) — Phase 7 (`/ai` placeholder route is in place).
+
+## Frontend (Phase 6)
+
+- Located in `frontend/` (React + Vite + TypeScript + Tailwind v4 + React Flow + TanStack Query).
+- See [frontend/README.md](frontend/README.md) for setup (`npm install`, `npm run dev` on port `5173` with `/api` proxy to `http://localhost:8000`) and [docs/UI_FLOW.md](docs/UI_FLOW.md) for the manual demo checklist.
 
 ## Quickstart
 
