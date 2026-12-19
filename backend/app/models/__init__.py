@@ -1,3 +1,4 @@
+from app.models.ai import AiConversation, AiMessage
 from app.models.audit_log import AuditLog
 from app.models.run import NodeRun, WorkflowRun
 from app.models.task import Notification, Task
@@ -7,6 +8,8 @@ from app.models.user import User
 from app.models.workflow import Workflow, WorkflowVersion
 
 __all__ = [
+    "AiConversation",
+    "AiMessage",
     "AuditLog",
     "NodeRun",
     "Notification",

@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Layout } from "./components/Layout";
 import { ToastProvider } from "./components/Toast";
+import { AiPage } from "./features/ai/AiPage";
 import { AuditLogsPage } from "./features/admin/AuditLogsPage";
 import { SettingsPage } from "./features/admin/SettingsPage";
 import { TaskTypesPage } from "./features/admin/TaskTypesPage";
@@ -12,7 +13,6 @@ import { RunsPage } from "./features/runs/RunsPage";
 import { MyTasksPage } from "./features/tasks/MyTasksPage";
 import { TaskDetailPage } from "./features/tasks/TaskDetailPage";
 import { getAuthState } from "./hooks/useAuth";
-import { AiPlaceholderPage } from "./pages/AiPlaceholderPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PlatformPage } from "./pages/PlatformPage";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
@@ -53,7 +53,7 @@ export default function App() {
               <Route path="/runs/:id" element={<RunDetailPage />} />
               <Route path="/tasks" element={<MyTasksPage />} />
               <Route path="/tasks/:id" element={<TaskDetailPage />} />
-              <Route path="/ai" element={<AiPlaceholderPage />} />
+              <Route path="/ai" element={<AiPage />} />
               <Route path="/admin/task-types" element={<RequireAdmin><TaskTypesPage /></RequireAdmin>} />
               <Route path="/admin/users" element={<RequireAdmin><UsersAdminPage /></RequireAdmin>} />
               <Route path="/admin/settings" element={<RequireAdmin><SettingsPage /></RequireAdmin>} />

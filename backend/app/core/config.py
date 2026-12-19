@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     app_name: str = "Workflow Engine"
     app_env: str = "development"
+    debug: bool = False
     log_level: str = "INFO"
 
     database_url: str = (
@@ -33,6 +34,15 @@ class Settings(BaseSettings):
     max_steps: int = 100
     sync_timeout_sec: int = 25
     base_url: str = "http://localhost:8000"
+
+    llm_provider: str = "gemini"
+    llm_model: str = "gemini-2.5-flash"
+    google_api_key: str = ""
+    anthropic_api_key: str = ""
+    openai_api_key: str = ""
+    ai_mock: bool = True
+    fake_llm_invalid: bool = False
+    ai_timeout_sec: int = 60
 
 
 settings = Settings()

@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.ai import router as ai_router
 from app.api.audit_logs import router as audit_logs_router
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
@@ -34,6 +35,7 @@ app.include_router(platform_router)
 app.include_router(tenant_router)
 app.include_router(users_router)
 app.include_router(audit_logs_router)
+app.include_router(ai_router)
 app.include_router(task_types_router)
 app.include_router(tasks_router)
 app.include_router(notifications_router)

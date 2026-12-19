@@ -38,7 +38,18 @@ curl -X POST 'http://localhost:8000/hooks/<webhook_token>?mode=sync' \
 ```
 
 ### Not Yet Implemented (Later Phases)
-- AI workflow builder (LangGraph) — Phase 7 (`/ai` placeholder route is in place).
+- None (Phases 0–7 complete).
+
+## AI Workflow Assistant (Phase 7)
+
+- **LangGraph Agent (`backend/app/ai/`)**: `analyze -> generate -> validate` (with up to 2 validation retries), layered auto-layout (`250px` gaps), strict RLS-scoped `build_tenant_context(session)`, and draft-only `accept`.
+- **Environment Variables**:
+  - `LLM_PROVIDER` (`gemini` | `anthropic` | `openai`)
+  - `LLM_MODEL` (e.g. `gemini-2.5-flash`)
+  - `GOOGLE_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`
+  - `AI_MOCK=true` (deterministic `FakeLLM` for offline/test mode; `FAKE_LLM_INVALID=true` exercises retry/error paths)
+- **Frontend `/ai`**: Conversation sidebar, clarifying questions, read-only React Flow preview, and Accept / Modify / Discard controls.
+- **Design Doc**: [docs/ai-agent-design.md](docs/ai-agent-design.md).
 
 ## Frontend (Phase 6)
 
