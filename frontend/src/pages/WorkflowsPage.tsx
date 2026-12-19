@@ -72,11 +72,16 @@ export function WorkflowsPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (newName.trim()) createWf.mutate();
+            if (!newName.trim()) {
+              pushToast("error", "Enter a workflow name");
+              return;
+            }
+            createWf.mutate();
           }}
           className="flex gap-2"
         >
           <input
+            required
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="New workflow name"

@@ -1,13 +1,13 @@
 import { useParams, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../../api/client";
+import { api, extractErrorMessage } from "../../api/client";
 import { StatusBadge } from "../../components/StatusBadge";
 import type { WorkflowRun } from "../../types/api";
 
 export function RunDetailPage() {
   const { id = "" } = useParams();
 
-  const { data: run, isLoading } = useQuery<WorkflowRun>({
+  const { data: run, isLoading, isError, error } = useQuery<WorkflowRun>({
     queryKey: ["run", id],
     queryFn: async () => (await api.get(`/runs/${id}`)).data,
     refetchInterval: (q) => {
@@ -18,7 +18,14 @@ export function RunDetailPage() {
     },
   });
 
-  if (isLoading || !run) return <p className="text-sm text-slate-500">Loading run...</p>;
+  if (isLoading) return <p className="text-sm text-slate-500">Loading run...</p>;
+  if (isError || !run) {
+    return (
+      <p className="text-sm text-rose-600">
+        {isError ? extractErrorMessage(error) : "Run not found"}
+      </p>
+    );
+  }
 
   const durationMs =
     run.started_at && run.finished_at
@@ -90,13 +97,15 @@ export function RunDetailPage() {
                   </pre>
                 </details>
               )}
-              {nr.output !== null && (
-                <details className="text-xs">
-                  <summary className="cursor-pointer text-slate-600">Output</summary>
+              {nr.output !== null && nr.output !== undefined ? (
+                <details open className="text-xs">
+                  <summary className="cursor-pointer text-slate-600 font-medium">Output</summary>
                   <pre className="mt-1 bg-slate-50 p-2 rounded overflow-x-auto">
                     {JSON.stringify(nr.output, null, 2)}
                   </pre>
                 </details>
+              ) : (
+                <div className="text-xs text-slate-400">No output</div>
               )}
             </div>
           );

@@ -307,8 +307,11 @@ export function WorkflowBuilderPage() {
             edges={edges}
             nodeTypes={nodeTypes}
             onInit={(inst) => { rfInstance.current = inst; }}
-            onNodesChange={(chg) => { onNodesChange(chg); setDirty(true); }}
-            onEdgesChange={(chg) => { onEdgesChange(chg); setDirty(true); }}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodeDragStop={() => setDirty(true)}
+            onNodesDelete={() => setDirty(true)}
+            onEdgesDelete={() => setDirty(true)}
             onConnect={onConnect}
             onNodeClick={(_, n) => setSelectedNodeId(n.id)}
             onPaneClick={() => setSelectedNodeId(null)}
