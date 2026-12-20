@@ -1,3 +1,5 @@
+> **Part B, Architecture Document (PDF):** [Architecture_Document.pdf](Architecture_Document.pdf) (also in docs/architecture.pdf)
+
 # Multi-Tenant Workflow Engine (MINT Assignment)
 
 A multi-tenant workflow automation engine with PostgreSQL 16 Row-Level Security (RLS), a custom persistent execution engine, human-in-the-loop task forms, a React Flow visual builder, and a LangGraph AI workflow assistant.
@@ -217,3 +219,4 @@ tests/test_workflows_api.py::test_workflow_lifecycle_publish_rollback_duplicate_
 - **Retired Gemini model returns 404**: Set `LLM_MODEL=gemini-2.5-flash` (or a currently supported model) in `backend/.env`.
 - **PowerShell `curl` alias**: In Windows PowerShell 5.1, `curl` is an alias for `Invoke-WebRequest`. Use `Invoke-RestMethod` or `curl.exe`.
 - **405 from `example.com` webhooks**: `https://example.com` rejects `POST` requests with HTTP `405`; use `https://httpbin.org/post` (or a webhook.site URL) for live outbound webhook tests.
+
