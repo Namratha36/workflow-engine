@@ -44,5 +44,8 @@ class Settings(BaseSettings):
     fake_llm_invalid: bool = False
     ai_timeout_sec: int = 60
 
+    seed_password: str = "Passw0rd!demo"
+    seed_webhook_url: str = "https://httpbin.org/post"
+
 
 settings = Settings()

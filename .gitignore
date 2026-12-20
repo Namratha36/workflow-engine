@@ -18,6 +18,11 @@ build/
 node_modules/
 frontend/dist/
 
+# Archives & logs
+*.zip
+*.log
+logs/
+
 # IDE / OS
 .DS_Store
 Thumbs.db
