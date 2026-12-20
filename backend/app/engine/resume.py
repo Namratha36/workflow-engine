@@ -50,12 +50,12 @@ async def resume_run(
     )
 
     if next_edge is None:
-        run.status = transition_run_status(run.status, "failed")
-        run.error = (
-            "task rejected, no failure branch"
-            if handle == "failure"
-            else f"no outgoing edge for handle '{handle}'"
-        )
+        if handle == "success":
+            run.status = transition_run_status(run.status, "success")
+            run.output = output
+        else:
+            run.status = transition_run_status(run.status, "failed")
+            run.error = "task rejected, no failure branch"
         run.finished_at = datetime.now(UTC)
         await session.flush()
         return False

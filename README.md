@@ -102,9 +102,13 @@ Platform Admin Demo (`/platform`): `X-Platform-Key` = `dev-platform-api-key` (or
 
 ## Demo Walkthrough & API Examples
 
+- **Live Interview Prep**: Run `.\scripts\demo_prep.ps1` (starts/checks Postgres, runs migrations & seed, starts backend `:8000` + frontend `:5173`, cleans rehearsal leftovers, runs AI smoke check).
+- **18-Minute Demo Script**: See [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) + helper functions in `scripts/demo_triggers.ps1`.
+- **Interview Q&A**: See [docs/INTERVIEW_QA.md](docs/INTERVIEW_QA.md).
 - **UI Walkthrough**: See [docs/UI_FLOW.md](docs/UI_FLOW.md) for the end-to-end manual checklist.
 - **API Contract**: See [docs/api-contract.md](docs/api-contract.md).
 - **AI Design**: See [docs/ai-agent-design.md](docs/ai-agent-design.md).
+- **Architecture PDF**: See [docs/architecture.pdf](docs/architecture.pdf) ([docs/architecture.md](docs/architecture.md)).
 
 ### Public Webhook Trigger (PowerShell `Invoke-RestMethod`)
 
