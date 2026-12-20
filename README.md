@@ -140,7 +140,7 @@ In `backend/.env`:
 - **Live Gemini**:
   ```env
   LLM_PROVIDER=gemini
-  LLM_MODEL=gemini-2.5-flash
+  LLM_MODEL=gemini-3.5-flash-lite
   GOOGLE_API_KEY=your-gemini-key
   AI_MOCK=false
   ```
@@ -166,7 +166,7 @@ Run all tests from `backend/`:
 .\.venv\Scripts\pytest.exe -v
 ```
 
-Latest verified output (`29 passed in 37.23s`):
+Latest verified output (`29 passed in 38.01s`):
 
 ```text
 ============================= test session starts =============================
@@ -202,7 +202,7 @@ tests/test_validator.py::test_validator_strict_vs_lenient_handles_and_orphans PA
 tests/test_validator.py::test_validator_webhook_branch_task_and_templates PASSED [ 96%]
 tests/test_workflows_api.py::test_workflow_lifecycle_publish_rollback_duplicate_and_isolation PASSED [100%]
 
-============================= 29 passed in 37.23s =============================
+============================= 29 passed in 38.01s =============================
 ```
 
 ---
@@ -216,7 +216,7 @@ tests/test_workflows_api.py::test_workflow_lifecycle_publish_rollback_duplicate_
 
 - **Postgres password auth fails**: Verify `POSTGRES` password and `wf_owner`/`wf_app` roles created via `backend/scripts/init.sql`, and check `DATABASE_URL` / `MIGRATION_DATABASE_URL` in `backend/.env`.
 - **`wf_app` permission denied**: Always run `alembic upgrade head` using `MIGRATION_DATABASE_URL` (`wf_owner`), never `wf_app`.
-- **Retired Gemini model returns 404**: Set `LLM_MODEL=gemini-2.5-flash` (or a currently supported model) in `backend/.env`.
+- **Retired Gemini model returns 404**: Set `LLM_MODEL=gemini-3.5-flash-lite` (or a currently supported model) in `backend/.env`.
 - **PowerShell `curl` alias**: In Windows PowerShell 5.1, `curl` is an alias for `Invoke-WebRequest`. Use `Invoke-RestMethod` or `curl.exe`.
 - **405 from `example.com` webhooks**: `https://example.com` rejects `POST` requests with HTTP `405`; use `https://httpbin.org/post` (or a webhook.site URL) for live outbound webhook tests.
 
