@@ -1,0 +1,9 @@
+flowchart LR
+    Start(["User Message"]) --> Ctx["build_tenant_context(session)<br/>task_types + active users (RLS)"]
+    Ctx --> Analyze["LangGraph: analyze<br/>(AnalyzeResult)"]
+    Analyze -->|"needs_clarification=true"| Q(["Return Questions"])
+    Analyze -->|"ready"| Gen["LangGraph: generate<br/>(GeneratedWorkflowLLM -> layout.py)"]
+    Gen --> Val["LangGraph: validate<br/>(validate_graph strict=True)"]
+    Val -->|"valid"| Done(["Return Draft Graph"])
+    Val -->|"errors & retries <= 2"| Gen
+    Val -->|"retries > 2"| Err(["Return Validation Errors"])

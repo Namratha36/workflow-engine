@@ -1,0 +1,96 @@
+erDiagram
+    tenants {
+        uuid id PK
+    }
+    users {
+        uuid id PK
+        uuid tenant_id FK
+    }
+    audit_logs {
+        uuid id PK
+        uuid tenant_id FK
+        uuid user_id FK
+    }
+    task_types {
+        uuid id PK
+        uuid tenant_id FK
+    }
+    workflows {
+        uuid id PK
+        uuid tenant_id FK
+        uuid current_published_version_id FK
+        uuid created_by FK
+    }
+    workflow_versions {
+        uuid id PK
+        uuid tenant_id FK
+        uuid workflow_id FK
+        uuid created_by FK
+    }
+    workflow_runs {
+        uuid id PK
+        uuid tenant_id FK
+        uuid workflow_id FK
+        uuid version_id FK
+    }
+    node_runs {
+        uuid id PK
+        uuid tenant_id FK
+        uuid run_id FK
+    }
+    tasks {
+        uuid id PK
+        uuid tenant_id FK
+        uuid run_id FK
+        uuid node_run_id FK
+        uuid task_type_id FK
+        uuid assignee_id FK
+        uuid completed_by FK
+    }
+    notifications {
+        uuid id PK
+        uuid tenant_id FK
+        uuid user_id FK
+        uuid task_id FK
+    }
+    ai_conversations {
+        uuid id PK
+        uuid tenant_id FK
+        uuid user_id FK
+        uuid workflow_id FK
+    }
+    ai_messages {
+        uuid id PK
+        uuid tenant_id FK
+        uuid conversation_id FK
+    }
+
+    tenants ||--o{ users : "tenant_id"
+    tenants ||--o{ audit_logs : "tenant_id"
+    tenants ||--o{ task_types : "tenant_id"
+    tenants ||--o{ workflows : "tenant_id"
+    tenants ||--o{ workflow_versions : "tenant_id"
+    tenants ||--o{ workflow_runs : "tenant_id"
+    tenants ||--o{ node_runs : "tenant_id"
+    tenants ||--o{ tasks : "tenant_id"
+    tenants ||--o{ notifications : "tenant_id"
+    tenants ||--o{ ai_conversations : "tenant_id"
+    tenants ||--o{ ai_messages : "tenant_id"
+    users |o--o{ audit_logs : "user_id"
+    users |o--o{ workflows : "created_by"
+    users |o--o{ workflow_versions : "created_by"
+    workflows ||--o{ workflow_versions : "workflow_id"
+    workflow_versions |o--o| workflows : "current_published_version_id"
+    workflows ||--o{ workflow_runs : "workflow_id"
+    workflow_versions ||--o{ workflow_runs : "version_id"
+    workflow_runs ||--o{ node_runs : "run_id"
+    workflow_runs ||--o{ tasks : "run_id"
+    node_runs ||--o{ tasks : "node_run_id"
+    task_types ||--o{ tasks : "task_type_id"
+    users ||--o{ tasks : "assignee_id"
+    users |o--o{ tasks : "completed_by"
+    users ||--o{ notifications : "user_id"
+    tasks |o--o{ notifications : "task_id"
+    users ||--o{ ai_conversations : "user_id"
+    workflows |o--o{ ai_conversations : "workflow_id"
+    ai_conversations ||--o{ ai_messages : "conversation_id"

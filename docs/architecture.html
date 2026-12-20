@@ -1,0 +1,1492 @@
+<!DOCTYPE html><html><head><meta charset='utf-8'><title>Multi-Tenant Workflow Engine — Architecture Document</title><style>
+@page {
+  size: A4;
+  margin: 2cm 1.8cm 2cm 1.8cm;
+  @top-left {
+    content: "Multi-Tenant Workflow Engine, Architecture Document";
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 8pt;
+    color: #64748b;
+  }
+  @bottom-right {
+    content: "Page " counter(page) " of " counter(pages);
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 8pt;
+    color: #64748b;
+  }
+}
+body {
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 10pt;
+  line-height: 1.45;
+  color: #0f172a;
+}
+h1 { font-size: 18pt; color: #1e1b4b; border-bottom: 2px solid #4f46e5; padding-bottom: 6px; margin-top: 0; }
+h2 { font-size: 13.5pt; color: #1e293b; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin-top: 18px; page-break-after: avoid; }
+h3 { font-size: 11pt; color: #334155; margin-top: 14px; page-break-after: avoid; }
+h4 { font-size: 10pt; color: #334155; margin-top: 10px; page-break-after: avoid; }
+table { width: 100%; border-collapse: collapse; margin: 6px 0 10px 0; font-size: 8pt; page-break-inside: avoid; }
+th, td { border: 1px solid #cbd5e1; padding: 3px 5px; text-align: left; vertical-align: top; }
+th { background: #f1f5f9; font-weight: 600; }
+code { font-family: Consolas, "Courier New", monospace; font-size: 8pt; background: #f1f5f9; padding: 1px 3px; border-radius: 3px; }
+pre { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 10px; overflow-x: auto; page-break-inside: avoid; }
+pre code { background: transparent; padding: 0; font-size: 8.5pt; line-height: 1.35; }
+img { max-width: 100%; height: auto; display: block; margin: 10px auto; border: 1px solid #e2e8f0; border-radius: 4px; page-break-inside: avoid; }
+</style></head><body><h1>Multi-Tenant Workflow Engine — Architecture Document</h1>
+<h2>1. System Architecture</h2>
+<h3>1.1 System Context &amp; Isolation Boundaries</h3>
+<p>The platform is a multi-tenant workflow automation engine built with <strong>React + Vite + TypeScript + React Flow</strong> on the frontend, <strong>FastAPI + SQLAlchemy 2.0 (async <code>asyncpg</code>)</strong> on the backend, <strong>PostgreSQL 16</strong> with Row-Level Security (RLS), a <strong>custom persistent execution engine</strong>, and a <strong>LangGraph AI workflow assistant</strong>.</p>
+<p><img alt="System Context Diagram" src="diagrams/system-context.png" /></p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Boundary</th>
+<th style="text-align: left;">Transport &amp; Format</th>
+<th style="text-align: left;">Tenant Isolation Enforcement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>Frontend → FastAPI</strong></td>
+<td style="text-align: left;">HTTP/JSON via Vite <code>/api</code> proxy</td>
+<td style="text-align: left;"><code>Authorization: Bearer &lt;JWT&gt;</code> containing <code>user_id</code>, <code>tenant_id</code>, <code>role</code>, <code>exp</code>. UI never sends <code>tenant_id</code> in request bodies on authed routes.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>External Callers → <code>/hooks/{token}</code></strong></td>
+<td style="text-align: left;">HTTP/JSON + optional/required <code>X-Signature</code></td>
+<td style="text-align: left;">Public <code>webhook_token</code> resolved via <code>SECURITY DEFINER</code> function <code>trigger_lookup(token)</code>. Rate-limited per <code>tenant_id</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FastAPI → PostgreSQL 16</strong></td>
+<td style="text-align: left;"><code>asyncpg</code> via <code>wf_app</code> role</td>
+<td style="text-align: left;"><code>get_authed_session</code> opens a transaction, runs <code>SELECT set_config('app.tenant_id', :tid, true)</code>, verifies <code>tenants.status = 'active'</code> and <code>users.is_active</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Engine → PostgreSQL 16</strong></td>
+<td style="text-align: left;"><code>asyncpg</code> via <code>tenant_session(tid)</code></td>
+<td style="text-align: left;">Each node commit opens a fresh transaction with <code>SET LOCAL app.tenant_id</code> so background/recovery tasks obey RLS.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Engine → External Webhooks</strong></td>
+<td style="text-align: left;"><code>httpx.AsyncClient</code></td>
+<td style="text-align: left;">DNS-resolving SSRF guard blocks <code>localhost</code>, loopback, private, and link-local IPs unless <code>ALLOW_PRIVATE_WEBHOOKS=true</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>AI Agent → LLM Provider</strong></td>
+<td style="text-align: left;">LangChain structured output</td>
+<td style="text-align: left;"><code>build_tenant_context(session)</code> runs inside the RLS-scoped session and exposes only <code>task_types</code> and active <code>users</code>.</td>
+</tr>
+</tbody>
+</table>
+<h3>1.2 Execution Engine State Machine</h3>
+<p>Every <code>WorkflowRun</code> transitions strictly through <code>transition_run_status(current, target)</code> in <code>backend/app/engine/state_machine.py</code>. Illegal transitions raise <code>InvalidTransition</code>.</p>
+<p><img alt="Execution Engine State Machine" src="diagrams/state-machine.png" /></p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">From State</th>
+<th style="text-align: left;">Allowed Target States</th>
+<th style="text-align: left;">Trigger / Mechanism</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>pending</code></td>
+<td style="text-align: left;"><code>running</code></td>
+<td style="text-align: left;"><code>execute_run()</code> loads the pinned <code>WorkflowVersion</code>, sets <code>started_at</code>, initializes <code>context</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>running</code></td>
+<td style="text-align: left;"><code>paused</code>, <code>success</code>, <code>failed</code></td>
+<td style="text-align: left;"><code>paused</code>: Task node creates <code>Task</code> + <code>Notification</code> and exits the loop.<br><code>success</code>: Terminal node has no outgoing edge for <code>result.handle</code>.<br><code>failed</code>: Node error with <code>on_failure="halt"</code>, missing target node, or <code>MAX_STEPS</code> exceeded.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>paused</code></td>
+<td style="text-align: left;"><code>running</code>, <code>failed</code></td>
+<td style="text-align: left;"><code>running</code>: <code>POST /tasks/{id}/complete</code> or <code>/reject</code> calls <code>resume_run()</code>, committing <code>node_run</code>, <code>context</code>, and <code>current_node_id = next_edge.target</code> before scheduling <code>execute_run()</code>.<br><code>failed</code>: <code>POST /tasks/{id}/reject</code> when no <code>failure</code> edge exists (<code>"task rejected, no failure branch"</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>success</code>, <code>failed</code></td>
+<td style="text-align: left;"><em>(terminal)</em></td>
+<td style="text-align: left;">No further transitions permitted.</td>
+</tr>
+</tbody>
+</table>
+<p><code>NodeRun.status</code> records per-step execution: <code>running</code>, <code>success</code>, <code>failed</code>, <code>paused</code> (and <code>skipped</code> in schema). On FastAPI startup (<code>lifespan</code>), <code>recover_incomplete_runs()</code> queries <code>list_incomplete_runs()</code> (<code>SECURITY DEFINER</code>) for <code>status = 'running'</code> across active tenants and re-schedules <code>execute_run(run_id, tenant_id)</code> from <code>current_node_id</code>.</p>
+<h3>1.3 Core Runtime API Contract</h3>
+<h4><code>POST /hooks/{webhook_token}?mode=sync|async</code> (default <code>async</code>)</h4>
+<ul>
+<li><strong>Auth</strong>: None (public <code>webhook_token</code>). Optional/required <code>X-Signature: sha256=&lt;hex&gt;</code> (HMAC-SHA256 of raw body using <code>tenants.webhook_signing_secret</code>), optional <code>Idempotency-Key</code> (max 255 chars).</li>
+<li><strong>Request Body</strong>: JSON object (<code>{...}</code>), max <code>1,048,576</code> bytes (empty body treated as <code>{}</code>).</li>
+<li><strong>Success Responses</strong>:</li>
+<li><code>200 OK</code> (sync finished): <code>{"run_id": "uuid", "status": "success|failed", "output": {...}, "error": null}</code></li>
+<li><code>200 OK</code> (idempotent duplicate): <code>{"run_id": "uuid", "status": "...", "deduplicated": true, "output": null, "error": null}</code></li>
+<li><code>202 Accepted</code> (async, paused, or sync timeout): <code>{"run_id": "uuid", "status": "pending|running|paused", "status_url": "/hooks/runs/{run_id}?token=..."}</code></li>
+<li><strong>Error Responses</strong>:</li>
+<li><code>401</code>: <code>{"error": "signature_required"}</code> or <code>{"error": "invalid_signature"}</code></li>
+<li><code>403</code>: <code>{"error": "tenant_suspended"}</code></li>
+<li><code>404</code>: <code>{"error": "not_found"}</code></li>
+<li><code>409</code>: <code>{"error": "workflow_not_published"}</code></li>
+<li><code>413</code>: <code>{"error": "payload_too_large"}</code></li>
+<li><code>422</code>: <code>{"error": "invalid_payload"}</code> or <code>{"error": "invalid_idempotency_key"}</code></li>
+<li><code>429</code>: <code>{"error": "rate_limited"}</code> (with <code>Retry-After</code> header in seconds)</li>
+</ul>
+<h4><code>POST /tasks/{task_id}/complete</code></h4>
+<ul>
+<li><strong>Auth</strong>: <code>Authorization: Bearer &lt;jwt&gt;</code> (must match <code>task.assignee_id</code>, else <code>403</code>).</li>
+<li><strong>Request Body</strong>: <code>{"form_data": {"amount": 500, "decision": "approve"}}</code></li>
+<li><strong>Success Response</strong>: <code>200 OK</code> returning <code>TaskOut</code> (<code>status: "completed"</code>) after <code>SELECT ... FOR UPDATE</code> locks the task, <code>resume_run()</code> commits the next node, and <code>start_async()</code> is scheduled.</li>
+<li><strong>Error Responses</strong>:</li>
+<li><code>401</code>: <code>{"detail": "Missing authentication token"}</code> or <code>{"detail": "Invalid or expired token"}</code></li>
+<li><code>403</code>: <code>{"detail": "Only the assignee can complete this task"}</code> (or inactive tenant/user)</li>
+<li><code>404</code>: <code>{"detail": "Task not found"}</code></li>
+<li><code>409</code>: <code>{"detail": "Task is already 'completed'"}</code> (double-submit safe)</li>
+<li><code>422</code>: <code>{"detail": {"errors": {"amount": "Expected a numeric value."}}}</code></li>
+</ul>
+<h4><code>GET /runs/{run_id}</code> (Authed) &amp; <code>GET /hooks/runs/{run_id}?token={webhook_token}</code> (Public)</h4>
+<ul>
+<li><strong><code>GET /runs/{run_id}</code></strong>: Requires <code>Authorization: Bearer &lt;jwt&gt;</code>. Returns <code>200 OK</code> with <code>WorkflowRunOut</code> (<code>id</code>, <code>status</code>, <code>mode</code>, <code>input_payload</code>, <code>context</code>, <code>output</code>, <code>error</code>, <code>current_node_id</code>, <code>started_at</code>, <code>finished_at</code>, <code>node_runs</code> ordered by <code>started_at asc</code>).</li>
+<li><strong>Errors</strong>: <code>401</code> (<code>{"detail": "Missing authentication token"}</code> / <code>{"detail": "Invalid or expired token"}</code>), <code>403</code> (<code>{"detail": "Tenant is suspended or inactive"}</code>), <code>404</code> (<code>{"detail": "Run not found"}</code>, including cross-tenant).</li>
+<li><strong><code>GET /hooks/runs/{run_id}?token=...</code></strong>: Public, scoped to the workflow owning <code>token</code>.</li>
+<li><strong>Errors</strong>: <code>404</code> (<code>{"error": "not_found"}</code> when token is unknown or <code>run_id</code> belongs to another workflow).</li>
+<li><strong>Success (<code>200 OK</code>)</strong>:
+  <code>json
+  {
+    "run_id": "uuid",
+    "status": "success",
+    "input_payload": {"amount": 2500},
+    "output": {"status_code": 200, "body": {"ok": true}},
+    "error": null,
+    "started_at": "2026-12-20T07:00:00+00:00",
+    "finished_at": "2026-12-20T07:00:01+00:00"
+  }</code></li>
+</ul>
+<h3>1.4 AI Agent Design (<code>backend/app/ai/</code>)</h3>
+<p><img alt="AI Agent Flow" src="diagrams/ai-flow.png" /></p>
+<ul>
+<li><strong>Tenant Context (<code>context.py</code>)</strong>: <code>build_tenant_context(session)</code> runs inside the user's RLS-scoped session and returns <strong>only</strong> <code>task_types</code> (<code>id</code>, <code>name</code>, <code>field_schema</code>) and active <code>users</code> (<code>id</code>, <code>name</code>, <code>email</code>, <code>role</code>). It never exposes <code>password_hash</code>, inactive users, run data, or other tenants.</li>
+<li><strong>LangGraph Flow (<code>graph.py</code>)</strong>: <code>StateGraph</code> with nodes <code>analyze -&gt; generate -&gt; validate</code>. <code>analyze</code> uses <code>AnalyzeResult</code> (asks up to 4 clarifying questions when ambiguous, but infers single-user/single-task-type/POST defaults). <code>generate</code> uses <code>GeneratedWorkflowLLM</code> (flat, union-free schema compatible with Gemini), converts to strict <code>GeneratedWorkflow</code>, and assigns a layered left-to-right layout (<code>250px</code> horizontal gaps) in <code>layout.py</code>. <code>validate</code> runs <code>validate_graph(..., strict=True)</code> and retries <code>generate</code> up to 2 times with the error list.</li>
+<li><strong>Safety &amp; Draft-Only Acceptance</strong>: Prompt-injection rules instruct the LLM to treat user text strictly as data. Message length (<code>&lt;= 4000</code> chars), conversation length (<code>&lt;= 30</code> messages), per-conversation <code>asyncio.Lock</code>, and <code>60s</code> timeout (<code>502 {"error": "ai_unavailable"}</code> with rollback) are enforced. <code>POST /ai/conversations/{id}/accept</code> re-validates strictly (<code>422</code> on error) and creates a <strong>draft</strong> workflow (<code>current_published_version_id = NULL</code>, never published).</li>
+</ul>
+<hr />
+<h2>2. Database Architecture</h2>
+<h3>2.1 Entity-Relationship Diagram</h3>
+<p><img alt="ER Diagram" src="diagrams/er-diagram.png" /></p>
+<h3>2.2 Table Schemas (Migrations 0003-0008)</h3>
+<h4><code>tenants</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>name</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>slug</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">UNIQUE tenants_slug_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>status</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'active'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>timezone</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'UTC'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>webhook_signing_secret</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>rate_limit_per_min</code></td>
+<td style="text-align: left;"><code>integer</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>60</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>require_signature</code></td>
+<td style="text-align: left;"><code>boolean</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>false</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>tenants_self_isolation</code>, ENABLE=yes, FORCE=no</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>users</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; UNIQUE users_tenant_id_email_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">UNIQUE users_tenant_id_email_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>email</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">UNIQUE users_tenant_id_email_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>name</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>role</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'member'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>is_active</code></td>
+<td style="text-align: left;"><code>boolean</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>true</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>password_hash</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>users_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>DELETE, INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>audit_logs</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; IDX ix_audit_logs_tenant_action; IDX ix_audit_logs_tenant_created; IDX ix_audit_logs_tenant_user</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_audit_logs_tenant_action; IDX ix_audit_logs_tenant_created; IDX ix_audit_logs_tenant_user</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>user_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>users.id</code> (SET NULL)</td>
+<td style="text-align: left;">IDX ix_audit_logs_tenant_user</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>action</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_audit_logs_tenant_action</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>resource_type</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>resource_id</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>details</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'{}'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_audit_logs_tenant_created</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>audit_logs_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>INSERT, SELECT</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>task_types</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; UNIQUE task_types_tenant_id_name_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">UNIQUE task_types_tenant_id_name_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>name</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">UNIQUE task_types_tenant_id_name_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>field_schema</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'[]'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>task_types_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>DELETE, INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>workflows</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>name</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>status</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'active'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>current_published_version_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>workflow_versions.id</code> (SET NULL)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>webhook_token</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">UNIQUE workflows_webhook_token_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_by</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>users.id</code> (SET NULL)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>updated_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>workflows_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>DELETE, INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>workflow_versions</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; UNIQUE uq_workflow_one_draft WHERE (state = 'draft'::text); UNIQUE workflow_versions_workflow_id_version_number_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>workflow_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>workflows.id</code> (CASCADE)</td>
+<td style="text-align: left;">UNIQUE uq_workflow_one_draft WHERE (state = 'draft'::text); UNIQUE workflow_versions_workflow_id_version_number_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>version_number</code></td>
+<td style="text-align: left;"><code>integer</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">UNIQUE workflow_versions_workflow_id_version_number_key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>state</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">UNIQUE uq_workflow_one_draft WHERE (state = 'draft'::text)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>graph</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>published_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_by</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>users.id</code> (SET NULL)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>workflow_versions_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>DELETE, INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>workflow_runs</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; IDX ix_workflow_runs_tenant_status; IDX ix_workflow_runs_tenant_wf_created; UNIQUE uq_workflow_runs_idempotency WHERE (idempotency_key IS NOT NULL)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_workflow_runs_tenant_status; IDX ix_workflow_runs_tenant_wf_created; UNIQUE uq_workflow_runs_idempotency WHERE (idempotency_key IS NOT NULL)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>workflow_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>workflows.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_workflow_runs_tenant_wf_created; UNIQUE uq_workflow_runs_idempotency WHERE (idempotency_key IS NOT NULL)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>version_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>workflow_versions.id</code> (CASCADE)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>status</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'pending'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_workflow_runs_tenant_status</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>mode</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'sync'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>idempotency_key</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">UNIQUE uq_workflow_runs_idempotency WHERE (idempotency_key IS NOT NULL)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>input_payload</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'{}'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>context</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'{}'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>output</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>error</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>current_node_id</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>started_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>finished_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_workflow_runs_tenant_wf_created</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>workflow_runs_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>node_runs</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; IDX ix_node_runs_run_started; IDX ix_node_runs_tenant_run</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_node_runs_tenant_run</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>run_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>workflow_runs.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_node_runs_run_started; IDX ix_node_runs_tenant_run</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>node_id</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>node_type</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>status</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>input</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>output</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>error</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>attempt</code></td>
+<td style="text-align: left;"><code>integer</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>1</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>started_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_node_runs_run_started</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>finished_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>node_runs_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>tasks</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; IDX ix_tasks_tenant_assignee_status; IDX ix_tasks_tenant_run; UNIQUE uq_tasks_active_per_node WHERE (status = ANY (ARRAY['pending'::text, 'reassign_needed'::text]))</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_tasks_tenant_assignee_status; IDX ix_tasks_tenant_run</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>run_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>workflow_runs.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_tasks_tenant_run; UNIQUE uq_tasks_active_per_node WHERE (status = ANY (ARRAY['pending'::text, 'reassign_needed'::text]))</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>node_run_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>node_runs.id</code> (CASCADE)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>node_id</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">UNIQUE uq_tasks_active_per_node WHERE (status = ANY (ARRAY['pending'::text, 'reassign_needed'::text]))</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>task_type_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>task_types.id</code> (CASCADE)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>assignee_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>users.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_tasks_tenant_assignee_status</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>title</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>form_defaults</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'{}'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>form_data</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>status</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'pending'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_tasks_tenant_assignee_status; UNIQUE uq_tasks_active_per_node WHERE (status = ANY (ARRAY['pending'::text, 'reassign_needed'::text]))</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>rejection_reason</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>completed_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>completed_by</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>users.id</code> (SET NULL)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>tasks_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>notifications</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; IDX ix_notifications_tenant_user_read_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_notifications_tenant_user_read_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>user_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>users.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_notifications_tenant_user_read_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>task_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tasks.id</code> (CASCADE)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>message</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>link</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>read</code></td>
+<td style="text-align: left;"><code>boolean</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>false</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_notifications_tenant_user_read_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_notifications_tenant_user_read_created</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>notifications_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>ai_conversations</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; IDX ix_ai_conversations_tenant_user_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_ai_conversations_tenant_user_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>user_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>users.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_ai_conversations_tenant_user_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>title</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'New Workflow Chat'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>status</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'active'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>current_graph</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>workflow_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">YES</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>workflows.id</code> (SET NULL)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_ai_conversations_tenant_user_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>updated_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>ai_conversations_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>DELETE, INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h4><code>ai_messages</code></h4>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Type</th>
+<th style="text-align: left;">Null</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">FK -&gt;</th>
+<th style="text-align: left;">Index / Constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>gen_random_uuid()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">PK; IDX ix_ai_messages_conversation_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tenant_id</code> <strong>TENANT</strong></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>tenants.id</code> (CASCADE)</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>conversation_id</code></td>
+<td style="text-align: left;"><code>uuid</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;"><code>ai_conversations.id</code> (CASCADE)</td>
+<td style="text-align: left;">IDX ix_ai_messages_conversation_created</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>role</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>type</code></td>
+<td style="text-align: left;"><code>text</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>content</code></td>
+<td style="text-align: left;"><code>jsonb</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>'{}'</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">—</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>created_at</code></td>
+<td style="text-align: left;"><code>timestamptz</code></td>
+<td style="text-align: left;">NO</td>
+<td style="text-align: left;"><code>now()</code></td>
+<td style="text-align: left;">—</td>
+<td style="text-align: left;">IDX ix_ai_messages_conversation_created</td>
+</tr>
+<tr>
+<td style="text-align: left;">RLS: policy <code>ai_messages_tenant_isolation</code>, ENABLE=yes, FORCE=yes</td>
+<td style="text-align: left;"><code>wf_app</code> grants: <code>DELETE, INSERT, SELECT, UPDATE</code>.</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+<h3>2.3 Multi-Tenancy Enforcement (Postgres RLS)</h3>
+<p>Two database roles are initialized in <code>backend/scripts/init.sql</code>: <code>wf_owner</code> (owns all tables, views, and <code>SECURITY DEFINER</code> functions; used only by Alembic) and <code>wf_app</code> (<code>NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS</code>; used by FastAPI and <code>pytest</code>). Every tenant-scoped table applies:</p>
+<pre><code class="language-sql">ALTER TABLE &lt;table&gt; ENABLE ROW LEVEL SECURITY;
+ALTER TABLE &lt;table&gt; FORCE ROW LEVEL SECURITY;
+CREATE POLICY &lt;table&gt;_tenant_isolation ON &lt;table&gt;
+    USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+</code></pre>
+<p>When <code>app.tenant_id</code> is unset or empty, <code>NULLIF(..., '')</code> returns <code>NULL</code>, and <code>tenant_id = NULL</code> evaluates to <code>UNKNOWN</code> (falsy), so queries return <strong>zero rows</strong> (fail-safe). On the application side, <code>tenant_session()</code> (<code>backend/app/db/session.py</code>) executes <code>SELECT set_config('app.tenant_id', :tid, true)</code> inside the transaction (<code>is_local = true</code>). Pre-tenant operations (<code>auth_lookup_user</code>, <code>platform_create_tenant</code>, <code>platform_set_tenant_status</code>, <code>platform_delete_tenant</code>, <code>list_tenants</code>, <code>list_incomplete_runs</code>, <code>trigger_lookup</code>) run as <code>SECURITY DEFINER</code> functions owned by <code>wf_owner</code> with <code>SET search_path = public, pg_temp</code> and <code>EXECUTE</code> granted only to <code>wf_app</code>.</p>
+<p>This is proven in <code>backend/tests/test_rls_isolation.py</code> by <code>test_cross_tenant_user_read_blocked</code>, <code>test_no_tenant_session_returns_zero_rows</code>, <code>test_wrong_tenant_id_insert_rejected</code>, and <code>test_audit_logs_cannot_be_updated_or_deleted_by_wf_app</code>.</p>
+<h3>2.4 Indexing Strategy (<code>workflow_runs</code> &amp; <code>node_runs</code>)</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Index</th>
+<th style="text-align: left;">Definition</th>
+<th style="text-align: left;">Purpose &amp; Rationale</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>uq_workflow_runs_idempotency</code></td>
+<td style="text-align: left;"><code>UNIQUE (tenant_id, workflow_id, idempotency_key) WHERE idempotency_key IS NOT NULL</code></td>
+<td style="text-align: left;">Enforces concurrent-safe <code>INSERT ... ON CONFLICT DO NOTHING</code> deduplication without indexing unkeyed runs.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ix_workflow_runs_tenant_wf_created</code></td>
+<td style="text-align: left;"><code>(tenant_id, workflow_id, created_at DESC)</code></td>
+<td style="text-align: left;">Leading <code>tenant_id</code> aligns with the RLS filter; <code>created_at DESC</code> serves cursor-paginated <code>GET /runs</code> without sorting.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ix_workflow_runs_tenant_status</code></td>
+<td style="text-align: left;"><code>(tenant_id, status)</code></td>
+<td style="text-align: left;">Accelerates status-filtered run queries and <code>list_incomplete_runs()</code> (<code>WHERE status = 'running'</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ix_node_runs_run_started</code></td>
+<td style="text-align: left;"><code>(run_id, started_at)</code></td>
+<td style="text-align: left;">Serves chronological step timeline queries in <code>GET /runs/{run_id}</code> without a sort step.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ix_node_runs_tenant_run</code></td>
+<td style="text-align: left;"><code>(tenant_id, run_id)</code></td>
+<td style="text-align: left;">Optimizes tenant-scoped <code>node_runs</code> lookups under RLS as the table grows.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>3. Code Architecture</h2>
+<h3>3.1 Repository Structure</h3>
+<pre><code class="language-text">workflow-engine/
+├── .env.example                # Env variable template
+├── backend/
+│   ├── alembic/versions/       # Migrations 0001..0008 (wf_owner)
+│   ├── app/
+│   │   ├── api/                # FastAPI routers
+│   │   ├── core/               # Settings, JWT, rate limiter
+│   │   ├── db/                 # Base, asyncpg, tenant_session
+│   │   ├── engine/             # Executor, validator, nodes/
+│   │   ├── models/             # SQLAlchemy 2.0 ORM models
+│   │   ├── schemas/            # Pydantic v2 &amp; graph schemas
+│   │   ├── services/           # Audit log &amp; task form validator
+│   │   └── ai/                 # LangGraph agent, layout, FakeLLM
+│   ├── scripts/                # init.sql, ai_smoke.py, doc scripts
+│   ├── tests/                  # 29-test pytest suite (wf_app)
+│   └── seed.py                 # Idempotent seeder (--reset)
+├── frontend/src/               # React + TS + React Flow UI
+├── docs/                       # API contract, AI design, PDF, diagrams
+└── scripts/make_zip.ps1        # Clean submission packager
+</code></pre>
+<h3>3.2 Execution Engine Core Loop (<code>backend/app/engine/executor.py</code>)</h3>
+<p><code>execute_run(run_id, tenant_id)</code> runs up to <code>settings.max_steps</code> (default <code>100</code>) iterations. Every node executes in three distinct phases so DB locks are never held during outbound HTTP calls and state survives process crashes:</p>
+<pre><code class="language-python">for _ in range(settings.max_steps):
+    node = node_map[current_node_id]
+    # 1. Commit node_run(running) + current_node_id before executing
+    async with tenant_session(tenant_id) as session: ...
+    # 2. Execute handler outside DB transaction (trigger, condition, webhook, task)
+    result = await handler(node, context, runtime_opts)
+    # 3. Persist node_run result, update run.context, and advance or stop
+    async with tenant_session(tenant_id) as session:
+        ...
+        if result.status == &quot;failed&quot; and result.handle == &quot;halt&quot;: ...; return
+        if result.status == &quot;paused&quot;: ...; return
+        next_id = _find_next_node(graph.edges, node.id, result.handle)
+        if next_id is None:
+            run.status = transition_run_status(run.status, &quot;success&quot;); return
+        run.current_node_id = next_id
+        current_node_id = next_id
+</code></pre>
+<h3>3.3 Tenant Context Propagation</h3>
+<p><img alt="Tenant Context Propagation" src="diagrams/tenant-propagation.png" /></p>
+<p>Authenticated routes use <code>get_authed_session</code>, which decodes the JWT, opens <code>tenant_session(current_user.tenant_id)</code>, verifies <code>tenants.status == 'active'</code> (<code>403</code> otherwise) and <code>users.is_active</code>, and yields the session. Background tasks (<code>start_async</code>) and startup recovery (<code>recover_incomplete_runs</code>) accept <code>(run_id, tenant_id)</code> and open fresh <code>tenant_session(tenant_id)</code> transactions for each step.</p>
+<h3>3.4 AI Agent Integration</h3>
+<p>The agent uses <strong>LangGraph</strong> (<code>langgraph.graph.StateGraph</code>) + <code>langchain-core</code> + <code>langchain-google-genai</code> (with optional <code>langchain-anthropic</code>/<code>langchain-openai</code> extras). <code>build_tenant_context(session)</code> injects only <code>task_types</code> and active <code>users</code> into the system prompt. Setting <code>AI_MOCK=true</code> returns <code>FakeLLM</code>, enabling deterministic clarification, generation, modification, and <code>FAKE_LLM_INVALID=true</code> retry testing with zero network calls.</p>
+<hr />
+<h2>4. Design Decisions &amp; Trade-offs</h2>
+<h3>4.1 Database Isolation</h3>
+<ul>
+<li><strong>What I chose</strong>: A single shared PostgreSQL schema with <code>ENABLE</code> + <code>FORCE ROW LEVEL SECURITY</code> on every tenant table, accessed by the <code>wf_app</code> role (<code>NOSUPERUSER</code>, <code>NOBYPASSRLS</code>, non-owner) with <code>SET LOCAL app.tenant_id</code> set per transaction.</li>
+<li><strong>Alternative considered</strong>: Schema-per-tenant or database-per-tenant isolation.</li>
+<li><strong>Why I chose it</strong>: One shared schema keeps Alembic migrations linear, avoids connection-pool fragmentation across hundreds of tenants, and enforces fail-safe zero-row isolation inside the database engine even if application filters are forgotten.</li>
+<li><strong>Accepted cost</strong>: Pre-tenant operations (<code>auth_lookup_user</code>, <code>trigger_lookup</code>, <code>platform_*</code>) cannot pass RLS directly and must be encapsulated in <code>SECURITY DEFINER</code> functions owned by <code>wf_owner</code> with pinned <code>search_path</code>.</li>
+</ul>
+<h3>4.2 Execution Persistence Model</h3>
+<ul>
+<li><strong>What I chose</strong>: Commit <code>workflow_runs</code> and <code>node_runs</code> state to PostgreSQL after every node execution inside <code>execute_run()</code>, paired with <code>recover_incomplete_runs()</code> on startup.</li>
+<li><strong>Alternative considered</strong>: In-memory execution with an external message queue, or a Temporal-style event-sourced workflow engine.</li>
+<li><strong>Why I chose it</strong>: Committing per node makes run state immediately queryable via standard SQL for UI polling and debugging without operating a separate orchestrator cluster. On process restart, <code>list_incomplete_runs()</code> finds runs still in <code>status = 'running'</code> and re-runs <code>current_node_id</code> cleanly.</li>
+<li><strong>Accepted cost</strong>: Each node step incurs two short DB transactions, and webhook nodes are <strong>at-least-once</strong>: if the process crashes while a node is <code>running</code>, startup recovery re-executes that node from the start, so downstream webhook endpoints should tolerate repeated deliveries.</li>
+</ul>
+<h3>4.3 Task Node Pause and Resume</h3>
+<ul>
+<li><strong>What I chose</strong>: When <code>handle_task</code> creates a <code>Task</code> and <code>Notification</code>, it marks <code>node_run</code> and <code>workflow_run</code> as <code>paused</code> and exits the <code>execute_run()</code> loop; <code>POST /tasks/{id}/complete</code> (or <code>/reject</code>) locks the task with <code>SELECT ... FOR UPDATE</code>, commits the next <code>current_node_id</code> in one transaction via <code>resume_run()</code>, and schedules <code>execute_run()</code>.</li>
+<li><strong>Alternative considered</strong>: Keeping a coroutine or worker thread blocked/polling in memory while waiting for human input.</li>
+<li><strong>Why I chose it</strong>: Human tasks can remain open for hours or days; persisting <code>paused</code> state frees all memory and survives server restarts without losing progress, while row locking prevents double-submission races.</li>
+<li><strong>Accepted cost</strong>: Resumption requires coordinating the <code>resume_run()</code> transaction commit with background task scheduling (and relies on startup recovery if the process dies immediately after the commit).</li>
+</ul>
+<h3>4.4 Structured Output Validation for AI Workflows</h3>
+<ul>
+<li><strong>What I chose</strong>: Two-stage validation using a flat, union-free <code>GeneratedWorkflowLLM</code> Pydantic schema for <code>llm.with_structured_output()</code>, converted to strict <code>GeneratedWorkflow</code> and checked by <code>validate_graph(..., strict=True)</code> with up to 2 automated retries, and saving accepted workflows as drafts only.</li>
+<li><strong>Alternative considered</strong>: Free-form JSON parsing from the LLM or trusting model-generated graphs without strict tenant validation.</li>
+<li><strong>Why I chose it</strong>: Gemini's structured-output API rejects union (<code>anyOf</code>) and open <code>additionalProperties</code> JSON schemas, so flattening the LLM schema prevents 400 errors while keeping strict graph, handle, cycle, and tenant-ID checks intact. Bounded retries let the model self-correct missing edges before returning errors to the user.</li>
+<li><strong>Accepted cost</strong>: Failed generations can take up to 3 LLM round-trips (<code>analyze</code> + <code>generate</code> + 2 retries), and users must still review and explicitly publish accepted drafts in the builder.</li>
+</ul>
+<h3>Known Limitations &amp; Next Steps</h3>
+<ul>
+<li><strong>In-process async execution &amp; rate limiting</strong>: <code>start_async()</code> uses <code>asyncio.create_task</code> and <code>InMemorySlidingWindowRateLimiter</code> uses an in-memory <code>dict</code>. Multi-worker deployments should swap <code>RateLimiter</code> for Redis/Postgres and offload <code>execute_run</code> to a durable worker queue.</li>
+<li><strong>Stubbed integrations</strong>: Task assignment emails log <code>[EMAIL STUB]</code> rather than calling an SMTP/SES provider, and <code>file_upload</code> task fields store string references (filename/URL) rather than binary object-store uploads.</li>
+</ul></body></html>

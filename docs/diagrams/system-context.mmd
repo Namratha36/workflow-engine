@@ -1,0 +1,18 @@
+flowchart LR
+    UI["React + Vite + React Flow<br/>(Port 5173, JWT in localStorage)"]
+    Caller["External Webhook Callers<br/>(No JWT; X-Signature HMAC)"]
+    API["FastAPI API Layer<br/>(Port 8000; /auth, /workflows, /hooks, /tasks, /ai)"]
+    Engine["Custom Execution Engine<br/>(executor.py, resume.py, recovery.py)"]
+    AI["LangGraph AI Agent<br/>(StateGraph + LLM Adapter)"]
+    DB[("PostgreSQL 16<br/>wf_app (NOBYPASSRLS) + RLS Policies<br/>SECURITY DEFINER (wf_owner)")]
+    ExtWH["External HTTP Webhooks<br/>(httpx.AsyncClient + SSRF Guard)"]
+    LLM["LLM Provider<br/>(Gemini / Anthropic / OpenAI / FakeLLM)"]
+
+    UI -->|"HTTP/JSON + Bearer JWT<br/>(/api proxy)"| API
+    Caller -->|"HTTP/JSON + webhook_token<br/>(+ optional X-Signature)"| API
+    API -->|"asyncpg + SET LOCAL app.tenant_id<br/>(or SECURITY DEFINER)"| DB
+    API -->|"create_run / start_async / resume_run"| Engine
+    Engine -->|"asyncpg + tenant_session(tid)<br/>commit per node"| DB
+    Engine -->|"httpx (SSRF-checked)"| ExtWH
+    API -->|"run_turn(session, conv, msg)<br/>tenant_context via RLS"| AI
+    AI -->|"with_structured_output"| LLM

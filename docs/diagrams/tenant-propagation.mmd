@@ -1,0 +1,21 @@
+sequenceDiagram
+    participant C as Client / Caller
+    participant A as FastAPI Dependency / Route
+    participant D as PostgreSQL (wf_app)
+    participant E as Background execute_run
+
+    alt Authenticated Request (JWT)
+        C->>A: Request + Bearer JWT
+        A->>A: Decode JWT -> user_id, tenant_id, role
+        A->>D: BEGIN; SELECT set_config('app.tenant_id', :tid, true)
+        A->>D: Check tenants.status='active' & users.is_active
+        D-->>A: RLS-filtered query results
+        A-->>C: HTTP 200 / 201 (COMMIT)
+    else Public Webhook Trigger
+        C->>A: POST /hooks/{webhook_token}
+        A->>D: SELECT * FROM trigger_lookup(:token) [SECURITY DEFINER]
+        D-->>A: workflow_id, tenant_id, secret, rate_limit
+        A->>D: BEGIN; set_config('app.tenant_id', :tid, true) -> create_run
+        A->>E: start_async(run_id, tenant_id)
+        E->>D: New tenant_session(tenant_id) per node step
+    end

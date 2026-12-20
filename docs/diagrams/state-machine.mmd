@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> pending : create_run()
+    pending --> running : execute_run() starts
+    running --> paused : Task node creates Task & Notification (loop exits)
+    running --> success : Terminal node completes (no outgoing edge)
+    running --> failed : Unhandled node error / MAX_STEPS / halt
+    paused --> running : POST /tasks/{id}/complete or /reject -> resume_run()
+    paused --> failed : reject without failure edge
+    running --> running : Crash recovery (list_incomplete_runs) re-runs current_node_id
+    success --> [*]
+    failed --> [*]
